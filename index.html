@@ -12,6 +12,8 @@
     font-family: system-ui, -apple-system, sans-serif;
     display: flex; flex-direction: column; align-items: center; gap: 12px;
     color: #1a1a1a;
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none;
   }
   h1 { font-size: 1.2rem; font-weight: 700; margin: 0; }
   .panel { background: white; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,0.12); padding: 11px 20px; }
@@ -44,11 +46,11 @@
   /* ── Annotation layer ────────────────────────────────────────────── */
   .ann-wrap { position: relative; display: block; line-height: 0; }
   .ann-cv {
-    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    position: absolute; top: 0; left: 0;
     touch-action: none;
     -webkit-touch-callout: none;
     user-select: none; -webkit-user-select: none;
-    border-radius: 0; cursor: crosshair;
+    cursor: crosshair;
   }
   #annBar {
     position: fixed; top: 56px; right: 14px;
@@ -576,56 +578,59 @@ draw(0);
     cur: null,
     hist: [],
     laser: null,
-    laserRaf: 0,
-    laserT: 0,
   };
 
   const aEl = id => document.getElementById('ann-' + id);
   const isPen = e => e.pointerType === 'pen' || e.pointerType === 'stylus' || e.pointerType === 'mouse';
 
-  // ── Redraw one annotation canvas ────────────────────────────────────────
+  // ── Sync annotation canvas CSS size to match the graph canvas exactly ───
+  // Fixes misalignment when max-width scales the canvas on narrow viewports.
+  function syncSize() {
+    GR.forEach(id => {
+      const gc = document.getElementById(id), ac = aEl(id);
+      if (!gc || !ac) return;
+      const r = gc.getBoundingClientRect();
+      ac.style.width  = r.width  + 'px';
+      ac.style.height = r.height + 'px';
+    });
+  }
+  window.addEventListener('resize', syncSize);
+  window.addEventListener('load',   syncSize);
+  syncSize();
+
+  // ── Redraw ────────────────────────────────────────────────────────────
   function redraw(id) {
     const cv = aEl(id); if (!cv) return;
-    const ctx2 = cv.getContext('2d');
-    ctx2.clearRect(0, 0, cv.width, cv.height);
+    const c2 = cv.getContext('2d');
+    c2.clearRect(0, 0, cv.width, cv.height);
 
     for (const st of S.ink[id]) {
       if (st.pts.length < 2) continue;
-      ctx2.save();
-      ctx2.lineCap = 'round'; ctx2.lineJoin = 'round';
-      if (st.eraser) ctx2.globalCompositeOperation = 'destination-out';
+      c2.save();
+      c2.lineCap = 'round'; c2.lineJoin = 'round';
+      if (st.eraser) c2.globalCompositeOperation = 'destination-out';
       for (let i = 0; i < st.pts.length - 1; i++) {
         const a = st.pts[i], b = st.pts[i + 1];
-        ctx2.beginPath(); ctx2.moveTo(a.x, a.y); ctx2.lineTo(b.x, b.y);
-        ctx2.strokeStyle = st.eraser ? 'rgba(0,0,0,1)' : st.color;
-        ctx2.lineWidth   = st.eraser ? 20 : st.lw * (0.4 + (a.p + b.p) * 0.6);
-        ctx2.stroke();
+        c2.beginPath(); c2.moveTo(a.x, a.y); c2.lineTo(b.x, b.y);
+        c2.strokeStyle = st.eraser ? 'rgba(0,0,0,1)' : st.color;
+        c2.lineWidth   = st.eraser ? 20 : st.lw * (0.5 + (a.p + b.p) * 0.4);
+        c2.stroke();
       }
-      ctx2.restore();
+      c2.restore();
     }
 
+    // Laser: crisp red dot, no animation
     if (S.laser && S.laser.id === id) {
       const { x, y } = S.laser;
-      const r  = 11 + 3   * Math.sin(S.laserT * 5.8);
-      const al = 0.75 + 0.18 * Math.sin(S.laserT * 4.3);
-      ctx2.save();
-      const g = ctx2.createRadialGradient(x, y, 1.5, x, y, r);
-      g.addColorStop(0,   `rgba(255,55,55,${al})`);
-      g.addColorStop(0.4, `rgba(255,110,50,${al * 0.6})`);
-      g.addColorStop(1,   'rgba(255,55,55,0)');
-      ctx2.fillStyle = g;
-      ctx2.beginPath(); ctx2.arc(x, y, r, 0, 2 * Math.PI); ctx2.fill();
-      ctx2.fillStyle = `rgba(255,255,255,${al})`;
-      ctx2.beginPath(); ctx2.arc(x, y, 2.5, 0, 2 * Math.PI); ctx2.fill();
-      ctx2.restore();
+      c2.save();
+      const g = c2.createRadialGradient(x, y, 3, x, y, 11);
+      g.addColorStop(0, 'rgba(255,10,10,0.55)');
+      g.addColorStop(1, 'rgba(255,10,10,0)');
+      c2.fillStyle = g; c2.beginPath(); c2.arc(x, y, 11, 0, 2*Math.PI); c2.fill();
+      c2.fillStyle = '#ff1200'; c2.beginPath(); c2.arc(x, y, 4.5, 0, 2*Math.PI); c2.fill();
+      c2.fillStyle = 'rgba(255,255,255,0.9)'; c2.beginPath(); c2.arc(x, y, 1.8, 0, 2*Math.PI); c2.fill();
+      c2.restore();
     }
-  }
-
-  function laserLoop(ts) {
-    if (!S.laser) { S.laserRaf = 0; return; }
-    S.laserT = ts / 1000;
-    redraw(S.laser.id);
-    S.laserRaf = requestAnimationFrame(laserLoop);
   }
 
   function getPos(e, cv) {
@@ -641,11 +646,17 @@ draw(0);
   GR.forEach(id => {
     const cv = aEl(id); if (!cv) return;
 
+    // Block browser text-selection, iOS callout, and touch gestures
+    cv.addEventListener('touchstart',  e => e.preventDefault(), { passive: false });
+    cv.addEventListener('touchmove',   e => e.preventDefault(), { passive: false });
+    cv.addEventListener('selectstart', e => e.preventDefault());
+    cv.addEventListener('dragstart',   e => e.preventDefault());
+
     cv.addEventListener('pointerdown', e => {
       if (!isPen(e)) return;
       e.preventDefault();
       if (S.tool === 'laser') return;
-      S.cur = { id, color: S.color, lw: 3, eraser: S.tool === 'eraser', pts: [getPos(e, cv)] };
+      S.cur = { id, color: S.color, lw: 1.5, eraser: S.tool === 'eraser', pts: [getPos(e, cv)] };
       cv.setPointerCapture(e.pointerId);
     });
 
@@ -655,7 +666,7 @@ draw(0);
 
       if (S.tool === 'laser') {
         S.laser = { ...getPos(e, cv), id };
-        if (!S.laserRaf) S.laserRaf = requestAnimationFrame(laserLoop);
+        redraw(id);
         return;
       }
 
@@ -665,18 +676,18 @@ draw(0);
       const pts = S.cur.pts, n = pts.length;
       if (n < 2) return;
       const a = pts[n - 2], b = pts[n - 1];
-      const ctx2 = cv.getContext('2d');
-      ctx2.save();
-      ctx2.lineCap = 'round'; ctx2.lineJoin = 'round';
+      const c2 = cv.getContext('2d');
+      c2.save();
+      c2.lineCap = 'round'; c2.lineJoin = 'round';
       if (S.cur.eraser) {
-        ctx2.globalCompositeOperation = 'destination-out';
-        ctx2.strokeStyle = 'rgba(0,0,0,1)'; ctx2.lineWidth = 20;
+        c2.globalCompositeOperation = 'destination-out';
+        c2.strokeStyle = 'rgba(0,0,0,1)'; c2.lineWidth = 20;
       } else {
-        ctx2.strokeStyle = S.cur.color;
-        ctx2.lineWidth = S.cur.lw * (0.4 + (a.p + b.p) * 0.6);
+        c2.strokeStyle = S.cur.color;
+        c2.lineWidth = S.cur.lw * (0.5 + (a.p + b.p) * 0.4);
       }
-      ctx2.beginPath(); ctx2.moveTo(a.x, a.y); ctx2.lineTo(b.x, b.y); ctx2.stroke();
-      ctx2.restore();
+      c2.beginPath(); c2.moveTo(a.x, a.y); c2.lineTo(b.x, b.y); c2.stroke();
+      c2.restore();
     });
 
     function endStroke(e) {
@@ -696,7 +707,7 @@ draw(0);
     });
   });
 
-  // ── Toolbar ─────────────────────────────────────────────────────────────
+  // ── Toolbar ───────────────────────────────────────────────────────────
   function activateTool(t) {
     S.tool = t;
     ['Pen','Erase','Laser'].forEach(n =>
@@ -735,10 +746,18 @@ draw(0);
     tmp.width = gc.width; tmp.height = gc.height;
     const c2 = tmp.getContext('2d');
     c2.drawImage(gc, 0, 0); c2.drawImage(ov, 0, 0);
-    const a = document.createElement('a');
-    a.download = 'tariff-annotated.png';
-    a.href = tmp.toDataURL('image/png');
-    a.click();
+    tmp.toBlob(blob => {
+      const file = new File([blob], 'tariff-annotated.png', { type: 'image/png' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        navigator.share({ files: [file] }).catch(() => {});
+      } else {
+        const a = document.createElement('a');
+        a.download = file.name;
+        a.href = URL.createObjectURL(blob);
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      }
+    }, 'image/png');
   });
 })();
 </script>
